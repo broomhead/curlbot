@@ -24,12 +24,12 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timedelta, timezone
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from club_clock import now_club as club_now
 import instructor_board as board
 import instructor_sheet
 
@@ -41,7 +41,6 @@ INSTRUCTOR_CHANNEL_ID = int(os.environ.get("INSTRUCTOR_CHANNEL_ID") or 0)
 # Club-local check times, 24h, comma separated. Morning and late afternoon by
 # default: the sheet gets edited during the day, so a later check catches it.
 CHECK_TIMES = os.environ.get("CHECK_TIMES", "09:00,16:00")
-TIMEZONE_OFFSET = int(os.environ.get("TIMEZONE_OFFSET", "-5"))
 # How far back to look for our own previous board. Generous: the board only
 # reposts when the sheet changes, so it can sit a long way up a busy channel.
 HISTORY_LIMIT = 200
@@ -51,9 +50,6 @@ def configured() -> bool:
     """Everything the board needs, checked before we try to load it."""
     return bool(INSTRUCTOR_CHANNEL_ID and instructor_sheet.SHEET_ID)
 
-
-def club_now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=TIMEZONE_OFFSET)
 
 
 def parse_times(spec: str) -> list[tuple[int, int]]:
