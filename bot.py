@@ -20,7 +20,7 @@ import os
 import re
 import time
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -30,6 +30,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from club_clock import now_club
 from gf_client import GFClient
 from ice import PEOPLE_PER_SHEET, TOTAL_SHEETS, sheets_for_people
 from league_client import get_cached_leagues, draw_to_datetime, refetch_leagues
@@ -59,7 +60,6 @@ WP_API        = f"{SITE_BASE_URL}/wp-json/tribe/events/v1"
 # see a just-finished slot. Past this grace it drops off (set 0 for a hard cutoff
 # at end time). Applies to every source (practice/LTC/league/reserved ice).
 SHEETS_GRACE_HOURS = float(os.environ.get("SHEETS_GRACE_HOURS", "1"))
-TIMEZONE_OFFSET = -5  # America/Chicago (CST = UTC-5, CDT = UTC-6)
 
 # Facility-reserved curling ice (the rink's own public Google calendar). The
 # club can use these blocks but they're not on the club calendar until something
@@ -191,10 +191,6 @@ PRICE_PER_PERSON = 55   # private event rate per person
 LEAGUE_DRAW_DURATION_MIN = 135
 
 
-def now_club() -> datetime:
-    """Current club-local time (naive), matching calendar/draw datetimes."""
-    return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=TIMEZONE_OFFSET)
-
 # ── Events API (no auth) ───────────────────────────────────────────────────────
 
 async def fetch_events_on_day(date: datetime) -> list[dict]:
@@ -226,7 +222,7 @@ async def fetch_events_in_range(start: datetime, end: datetime) -> list[dict]:
 
 async def fetch_practices_within(weeks: int) -> list[dict]:
     """Practice blocks starting within the next `weeks` weeks (the /sheets window)."""
-    now = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=TIMEZONE_OFFSET)
+    now = now_club()
     window_end = now + timedelta(weeks=weeks)
     async with aiohttp.ClientSession() as s:
         async with s.get(f"{WP_API}/events", params={
