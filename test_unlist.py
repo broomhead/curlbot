@@ -53,6 +53,10 @@ def at(seq, i, name):
 NOW = datetime(2026, 9, 18, 10, 0)
 FLOOR = datetime(2026, 9, 6, 0, 0)
 
+# UnlistFlowView.remove reads the bot's clock, not NOW; pin it or the
+# September fixtures age out of the removal window.
+botmod.now_club = lambda: NOW
+
 ANN, BO = 101, 202
 
 
