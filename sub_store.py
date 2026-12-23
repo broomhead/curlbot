@@ -63,6 +63,8 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Optional
 
+import club_time
+
 # How long after game start a request lingers before it's pruned. Covers a
 # typical draw so a still-running game's card doesn't vanish mid-game.
 DEFAULT_GRACE_HOURS = 3
@@ -220,7 +222,7 @@ def new_request(
     channel_id=None,
     now: Optional[datetime] = None,
 ) -> dict:
-    now = now or datetime.now()
+    now = now or club_time.now()
     req = {
         "id": uuid.uuid4().hex[:8],
         "kind": kind,
@@ -279,7 +281,7 @@ def toggle_spot(req: dict, user_id: int, name: str, now: Optional[datetime] = No
         return "removed"
     if open_spots(req) <= 0:
         return "full"
-    req["filled"].append({"user_id": user_id, "name": name, "ts": _now_iso(now or datetime.now())})
+    req["filled"].append({"user_id": user_id, "name": name, "ts": _now_iso(now or club_time.now())})
     return "added"
 
 
@@ -289,7 +291,7 @@ def add_sub(req: dict, user_id: int, name: str, now: Optional[datetime] = None) 
         return "already"
     if open_spots(req) <= 0:
         return "full"
-    req["filled"].append({"user_id": user_id, "name": name, "ts": _now_iso(now or datetime.now())})
+    req["filled"].append({"user_id": user_id, "name": name, "ts": _now_iso(now or club_time.now())})
     return "added"
 
 
@@ -389,7 +391,7 @@ def upsert_availability(
         "league": league.strip(),
         "games": list(games or []),
         "note": note.strip(),
-        "created_ts": _now_iso(now or datetime.now()),
+        "created_ts": _now_iso(now or club_time.now()),
     }
     existing = find_availability(state, user_id, league_id)
     if existing:
@@ -481,7 +483,7 @@ def assign_auto(req: dict, user_id: int, name: str, assign_id: str,
     req.setdefault("filled", []).append({
         "user_id": user_id,
         "name": name,
-        "ts": _now_iso(now or datetime.now()),
+        "ts": _now_iso(now or club_time.now()),
         "auto": str(assign_id),
         "confirmed": False,
         # Assignment and TELLING them are separate steps. Nine dates posted one at a
@@ -656,7 +658,7 @@ def add_standing(state: dict, *, user_id: int, name: str, league_id, league: str
         "team": (team or "").strip(),
         "priority": rank,
         "created_by": int(created_by) if created_by is not None else None,
-        "created_ts": _now_iso(now or datetime.now()),
+        "created_ts": _now_iso(now or club_time.now()),
         "drift": "",
     })
     return "added"

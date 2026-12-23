@@ -21,7 +21,7 @@ is set with `NUM_SHEETS` (default 4), since facilities differ.
 
 ## Practice ice — what it shows
 
-`/sheets [upcoming]` lists practice-ice opportunities in time order, each as
+`/sheets [weeks]` lists practice-ice opportunities in time order, each as
 **time · type · sheets free · date**. The reply is **private** (ephemeral — only
 you see it), so checking it doesn't post in the channel. Practice ice comes from
 four source types:
@@ -38,9 +38,11 @@ session, so concurrent bookings stack correctly. Sessions with no available data
 are flagged rather than guessed. `NUM_SHEETS` (default 4) is configurable since
 facilities differ.
 
-`upcoming` (1–5, default 1) is how many designated practice blocks to look
-ahead; that span defines the window in which LTCs, private events, and league
-draws are also surfaced.
+`weeks` (1–4, default 1) is how far ahead the report starts out looking, through
+the end of the last day. The report always names the last date it covers, and
+**📅 More dates…** extends it another week per press, up to eight. One message holds
+about 20 slots, so past that the earliest ones make room for the new week and the
+report says how many it dropped; `/sheets` starts again from today.
 
 **Practice sign-up pool.** Each opportunity has a sign-up button. Tap it to say
 "I want to practice this slot"; tap again to drop off. There's no cap — it's an
@@ -413,7 +415,7 @@ All configuration is via environment variables (see `.env.example`):
 | `BLOCK_GRACE_HOURS` | Hours after a block ends before it's swept (default 1) |
 | `GF_CONSUMER_KEY` / `GF_CONSUMER_SECRET` | Gravity Forms REST API v2 credentials |
 | `LEAGUE_CACHE_TTL` | League-page cache lifetime in seconds (default 21600 = 6h) |
-| `TIMEZONE_OFFSET` | Club UTC offset for subs date/time parsing (default -5) |
+| `CLUB_TIMEZONE` | Club time zone as an IANA name, e.g. `America/Chicago` (the default); daylight saving is handled |
 | `SUBS_STORE_PATH` | Subs board state file (default `subs_store.json`) |
 | `SUBS_GRACE_HOURS` | Hours after game start before a request expires (default 3) |
 | `SUBS_UNDATED_DAYS` | Days a legacy request with no game date lasts before ageing out (default 14) |
@@ -427,7 +429,7 @@ All configuration is via environment variables (see `.env.example`):
 | `OK_INSTRUCTORS_PER_SHEET` | Average an event runs fine on; below it, and close, is red (default `1.5`) |
 
 Sheet count is set via `NUM_SHEETS`. A few other site-specific constants live at
-the top of `bot.py` — `PEOPLE_PER_SHEET`, `PRICE_PER_PERSON`, `TIMEZONE_OFFSET`,
+the top of `bot.py` — `PEOPLE_PER_SHEET`, `PRICE_PER_PERSON`,
 the form IDs, and the practice category slug. Adjust to match your site.
 
 ## How data is sourced

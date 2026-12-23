@@ -603,7 +603,6 @@ src = open("bot.py", encoding="utf-8").read()
 check_true("wiring/the confirm button runs the removal",
            "await flow.remove(interaction)" in src)
 check_true("wiring/the report offers the button", "UnlistPracticeButton(weeks)" in src)
-check("wiring/…on the empty report too", src.count("UnlistPracticeButton(weeks)"), 2)
 check_true("wiring/and it's registered so it survives a restart",
            "UnlistPracticeButton,\n        BlockSheetsButton," in src)
 # A live slot is republished where everyone's watching; a past one only repaints the

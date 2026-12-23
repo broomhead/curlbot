@@ -20,7 +20,7 @@ import os
 import re
 import time
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -34,6 +34,7 @@ from gf_client import GFClient
 from ice import PEOPLE_PER_SHEET, TOTAL_SHEETS, sheets_for_people
 from league_client import get_cached_leagues, draw_to_datetime, refetch_leagues
 import block_store as bs
+import club_time
 import instructors
 import practice_ice as pi
 import practice_store as ps
@@ -59,7 +60,6 @@ WP_API        = f"{SITE_BASE_URL}/wp-json/tribe/events/v1"
 # see a just-finished slot. Past this grace it drops off (set 0 for a hard cutoff
 # at end time). Applies to every source (practice/LTC/league/reserved ice).
 SHEETS_GRACE_HOURS = float(os.environ.get("SHEETS_GRACE_HOURS", "1"))
-TIMEZONE_OFFSET = -5  # America/Chicago (CST = UTC-5, CDT = UTC-6)
 
 # Facility-reserved curling ice (the rink's own public Google calendar). The
 # club can use these blocks but they're not on the club calendar until something
@@ -193,7 +193,7 @@ LEAGUE_DRAW_DURATION_MIN = 135
 
 def now_club() -> datetime:
     """Current club-local time (naive), matching calendar/draw datetimes."""
-    return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=TIMEZONE_OFFSET)
+    return club_time.now()
 
 # ── Events API (no auth) ───────────────────────────────────────────────────────
 
@@ -203,14 +203,18 @@ async def fetch_events_on_day(date: datetime) -> list[dict]:
     return await fetch_events_in_range(day_start, day_end)
 
 
-async def fetch_events_in_range(start: datetime, end: datetime) -> list[dict]:
+async def fetch_events_in_range(start: datetime, end: datetime,
+                                category: str | None = None) -> list[dict]:
     """All published events overlapping [start, end] in one paged sweep
-    (replaces day-by-day calls — a multi-week window is a single request set)."""
+    (replaces day-by-day calls — a multi-week window is a single request set),
+    optionally limited to one category slug."""
     base = {
         "start_date": start.strftime("%Y-%m-%d %H:%M:%S"),
         "end_date":   end.strftime("%Y-%m-%d %H:%M:%S"),
         "per_page": 50, "status": "publish",
     }
+    if category:
+        base["categories"] = category
     out, page = [], 1
     async with aiohttp.ClientSession() as s:
         while True:
@@ -224,18 +228,30 @@ async def fetch_events_in_range(start: datetime, end: datetime) -> list[dict]:
     return out
 
 
+def report_end(weeks: int, now: datetime | None = None) -> datetime:
+    """Where a `weeks`-long /sheets report stops: midnight at the END of its last day.
+
+    Whole days, not now + N×24h. Cutting at the current time of day dropped the
+    evening slots off the final date, so what was listed for a date depended on
+    the hour someone asked — and the report couldn't honestly name a last date."""
+    last_day = (now or now_club()) + timedelta(weeks=weeks)
+    return club_time.midnight(last_day + timedelta(days=1))
+
+
+def fetch_end(weeks: int) -> datetime:
+    """How far ahead to FETCH: a day past the report. Fetched sessions are cached for
+    hours, and a report built after midnight reaches one date further than the one
+    that filled the cache; _fresh_sessions trims the spare day back off."""
+    return report_end(weeks) + timedelta(days=1)
+
+
 async def fetch_practices_within(weeks: int) -> list[dict]:
     """Practice blocks starting within the next `weeks` weeks (the /sheets window)."""
-    now = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=TIMEZONE_OFFSET)
-    window_end = now + timedelta(weeks=weeks)
-    async with aiohttp.ClientSession() as s:
-        async with s.get(f"{WP_API}/events", params={
-            "categories": PRACTICE_SLUG,
-            "start_date": now.strftime("%Y-%m-%d %H:%M:%S"),
-            "end_date": window_end.strftime("%Y-%m-%d %H:%M:%S"),
-            "per_page": 100, "status": "publish",
-        }) as r:
-            events = (await r.json()).get("events", [])
+    window_end = fetch_end(weeks)
+    # Paged like every other calendar read: the API caps a page, and a single
+    # request would quietly lose the far end of a long window.
+    events = await fetch_events_in_range(
+        club_time.midnight(now_club()), window_end, PRACTICE_SLUG)
     # Defensive: keep only blocks that actually start inside the window, in case the
     # calendar API is lenient about end_date.
     return [e for e in events
@@ -386,7 +402,9 @@ async def collect_sessions(practices, window_start, window_end, gf) -> list[dict
     #    every event's sheet count concurrently.
     seen: set = set()
     candidates: list[tuple] = []
-    for e in await fetch_events_in_range(window_start, window_end):
+    #    Asked for by whole days and trimmed to the window here, so whether something
+    #    already under way counts never depends on how the API reads a time of day.
+    for e in await fetch_events_in_range(club_time.midnight(window_start), window_end):
         if e["id"] in seen or is_practice(e):
             continue
         es = datetime.fromisoformat(e["start_date"])
@@ -494,6 +512,7 @@ async def setup_hook():
         subs.SetTeamButton,
         subs.DriftCancelButton,
         JoinPracticeButton,
+        MoreDatesButton,
         UnlistPracticeButton,
         BlockSheetsButton,
     )
@@ -541,6 +560,9 @@ MAX_SIGNUP_BUTTONS = 20  # leave headroom under Discord's 25-component cap
 # Discord's embed-description limit is 4096; stop short so the trailing
 # "…and N more" line always fits.
 MAX_EMBED_DESCRIPTION = 3900
+# Furthest the More dates button will reach. Every step re-reads registrations for
+# each event in the window, and the calendar is rarely filled in past this anyway.
+MAX_REPORT_WEEKS = 8
 
 def session_key(opp: dict) -> str:
     """Stable per-slot key from the session start minute (e.g. '20260616T1945')."""
@@ -564,15 +586,16 @@ async def fetch_sessions(weeks: int) -> list[dict]:
     except Exception:  # noqa: BLE001 — log detail server-side, show a safe message
         log.exception("Calendar fetch failed")
         raise SheetsError("❌  Could not reach the event calendar right now — please try again shortly.")
-    if not practices:
-        return []
+    # No early return when there are no practice blocks: an LTC, a league with open
+    # sheets or reserved ice is still ice, and it's all there is in a holiday week.
+    #
     # Drop the "already over" floor back by a grace period so a session that just
     # ended still shows briefly (latecomers can see/join it) — but yesterday's is
     # long gone. The floor gates every source; the window still extends `weeks`
     # ahead of *now*.
     now = now_club()
     window_start = now - timedelta(hours=SHEETS_GRACE_HOURS)
-    window_end   = now + timedelta(weeks=weeks)
+    window_end   = fetch_end(weeks)
     try:
         async with GFClient() as gf:
             sessions = await collect_sessions(practices, window_start, window_end, gf)
@@ -590,11 +613,14 @@ _sessions_cache: dict[int, tuple[float, list[dict]]] = {}
 _sessions_cache_lock = asyncio.Lock()
 
 
-def _fresh_sessions(sessions: list[dict]) -> list[dict]:
+def _fresh_sessions(sessions: list[dict], weeks: int) -> list[dict]:
     """Drop sessions that have already ended, so a long-lived cache never shows a
-    clearly-past slot; everything still upcoming (within its window) is kept as-is."""
-    cutoff = now_club() - timedelta(hours=SHEETS_GRACE_HOURS)
-    return [s for s in sessions if s.get("end") is None or s["end"] > cutoff]
+    clearly-past slot, and any past the report's last day (see fetch_end);
+    everything between is kept as-is."""
+    cutoff, end = now_club() - timedelta(hours=SHEETS_GRACE_HOURS), report_end(weeks)
+    return [s for s in sessions
+            if (s.get("end") is None or s["end"] > cutoff)
+            and (s.get("start") is None or s["start"] < end)]
 
 
 async def fetch_sessions_cached(weeks: int) -> list[dict]:
@@ -616,11 +642,11 @@ async def fetch_sessions_cached(weeks: int) -> list[dict]:
                         _sessions_cache[weeks] = (
                             time.monotonic() - SHEETS_CACHE_TTL + SHEETS_RETRY_SECONDS,
                             entry[1])
-                        return _fresh_sessions(entry[1])
+                        return _fresh_sessions(entry[1], weeks)
                     raise
                 entry = (time.monotonic(), sessions)
                 _sessions_cache[weeks] = entry
-    return _fresh_sessions(entry[1])
+    return _fresh_sessions(entry[1], weeks)
 
 
 async def refresh_sessions_cache() -> tuple[list[int], list[int]]:
@@ -682,80 +708,114 @@ async def current_opportunities_safe(weeks: int) -> list[dict]:
         return []
 
 
-async def build_sheets_payload(weeks: int, user) -> tuple[discord.Embed, discord.ui.View | None]:
-    """Build the (ephemeral) practice-ice embed + sign-up view for a member."""
-    opps = await current_opportunities(weeks)
+def unique_slots(opps: list[dict]) -> list[dict]:
+    """One row per start minute. Sessions are keyed by it, so two opportunities at the
+    same time share ONE sign-up pool — and a second button would reuse the custom_id,
+    which Discord rejects with 50035 "custom id cannot be duplicated"."""
+    out: dict[str, dict] = {}
+    for o in opps:
+        out.setdefault(session_key(o), o)
+    return list(out.values())
 
-    # Register each session and snapshot sign-up counts under the lock. Sessions are
-    # keyed by start minute, so two opportunities at the same time share ONE sign-up
-    # pool — collapse them to a single row + button (a second button would reuse the
-    # custom_id, which Discord rejects with 50035 "custom id cannot be duplicated").
+
+def fit_rows(lines: list[str], from_end: bool) -> tuple[int, int]:
+    """The [start, end) run of `lines` that fits one Discord message, anchored at the
+    end of the list or the beginning.
+
+    Discord hard-rejects an embed description over 4096 characters, and discord.py
+    doesn't check — it just 400s, leaving the member on a permanent "thinking…"
+    with the 🚫 menu (the only way to UNDO a block) stuck behind the failed render.
+    Blocks add lines per row, so length can run out before the button cap does.
+    Always one unbroken run: a gap in the middle reads as "no ice that day"."""
+    used = kept = 0
+    for line in (reversed(lines) if from_end else lines):
+        used += len(line) + 2
+        if kept >= MAX_SIGNUP_BUTTONS or used > MAX_EMBED_DESCRIPTION:
+            break
+        kept += 1
+    return (len(lines) - kept, len(lines)) if from_end else (0, kept)
+
+
+async def sheet_rows(weeks: int, user) -> list[tuple]:
+    """Every slot in the window as (opp, key, signed up, is `user` in, text), with its
+    sign-up pool registered."""
+    opps = unique_slots(await current_opportunities(weeks))
+    rows = []
     async with _practice_lock:
         ps.expire(_practice_state, now_club())
-        keyed, seen_keys, capped = [], set(), 0
         for o in opps:
             key = session_key(o)
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
             label = f"{o['start'].strftime('%a %b %-d')} · {o['start'].strftime('%-I:%M %p')}"
             ps.register_session(_practice_state, key, when_ts=o["start"].isoformat(),
                                 label=label, sheets=o.get("free"))
-            keyed.append((o, key, ps.count(_practice_state, key),
-                          ps.is_signed_up(_practice_state, key, user.id)))
-            if len(keyed) >= MAX_SIGNUP_BUTTONS:
-                capped = len({session_key(x) for x in opps}) - len(keyed)
-                break
+            n = ps.count(_practice_state, key)
+            mine = ps.is_signed_up(_practice_state, key, user.id)
+            line = pi.format_opportunity(o, TOTAL_SHEETS)[1]
+            line += f"\n    **{n}** signed up to practice" + (" · you're in" if mine else "")
+            # No free ice → nothing to practice on, so don't let people sign up.
+            # Someone already signed up keeps a button (to withdraw).
+            if o.get("free", 0) <= 0 and not mine:
+                line += "\n    ⛔ no open ice — sign-up closed for this slot"
+            rows.append((o, key, n, mine, line))
         ps.save(PRACTICE_STORE_PATH, _practice_state)
+    return rows
 
+
+async def opening_weeks(weeks: int, user) -> int:
+    """The longest window up to `weeks` that fits one message whole. A report should
+    open on the soonest ice; anything that doesn't fit is a More dates press away."""
+    while weeks > 1:
+        rows = await sheet_rows(weeks, user)
+        if fit_rows([r[4] for r in rows], from_end=True)[0] == 0:
+            break
+        weeks -= 1
+    return weeks
+
+
+async def build_sheets_payload(weeks: int, user) -> tuple[discord.Embed, discord.ui.View | None]:
+    """Build the (ephemeral) practice-ice embed + sign-up view for a member."""
+    rows = await sheet_rows(weeks, user)
     embed = discord.Embed(title=f"🥌  Practice Ice — {CLUB_NAME}", color=0x1a6bb5)
-    if not opps:
-        embed.description = "🔴  No sheets free during the upcoming practice window."
-        embed.set_footer(text="Only you can see this · source: calendar + Gravity Forms + leagues")
-        # Still offer the block menu: with nothing listed, the manual-entry path is
-        # the only way to record ice that got reserved off the calendar — and the
-        # release menu is how a block placed in error gets undone.
-        empty = discord.ui.View(timeout=None)
-        empty.add_item(UnlistPracticeButton(weeks))
-        empty.add_item(BlockSheetsButton(weeks))
-        return embed, empty
+    view = discord.ui.View(timeout=None)
 
-    lines, view = [], discord.ui.View(timeout=None)
-    used, dropped = 0, 0
-    for o, key, n, mine in keyed:
-        line = pi.format_opportunity(o, TOTAL_SHEETS)[1]
-        line += f"\n    **{n}** signed up to practice" + (" · you're in" if mine else "")
-        # No free ice → nothing to practice on, so don't let people sign up. Someone
-        # already signed up keeps a button (to withdraw); everyone else gets none.
-        full = o.get("free", 0) <= 0
-        if full and not mine:
-            line += "\n    ⛔ no open ice — sign-up closed for this slot"
-        # Discord hard-rejects an embed description over 4096 characters, and
-        # discord.py doesn't check — it just 400s, leaving the member on a
-        # permanent "thinking…" with the 🚫 menu (the only way to UNDO a block)
-        # stuck behind the failed render. Blocks add lines per row, so the
-        # headroom that used to be comfortable no longer is. Drop whole slots
-        # rather than risk it, and say so.
-        if used + len(line) + 2 > MAX_EMBED_DESCRIPTION:
-            dropped += 1
-            continue
-        used += len(line) + 2
-        lines.append(line)
-        if mine or not full:
-            view.add_item(JoinPracticeButton(key, weeks, o["start"], n, mine))
-    # Slots left out for either reason — the component cap or the description
-    # budget — are reported together; two separate tallies would each under-count.
-    dropped += capped
-    if dropped:
-        lines.append(f"…and {dropped} more slot{'s' if dropped != 1 else ''} — "
-                     "run `/sheets` with a smaller `weeks` to see them.")
-    embed.description = "\n\n".join(lines)
-    # Sit last, after the slot buttons (20 of those at most, so these two stay
-    # inside Discord's 25-component cap).
+    # Always name the last date covered. A list that just stops looks like there's no
+    # practice after it, when the report simply hadn't looked that far.
+    through = (report_end(weeks) - timedelta(days=1)).strftime("%a %b %-d")
+    more = weeks < MAX_REPORT_WEEKS
+    tail = f"📅  Showing dates through **{through}**"
+    tail += " — press **More dates** for another week." if more else "."
+
+    if rows:
+        # Once the list outgrows a message, a longer window gives up its EARLIEST
+        # slots: the member pressed More dates to see the new ones, and has already
+        # seen those. One week has no shorter report to have shown them, so it
+        # keeps the soonest instead.
+        start, end = fit_rows([r[4] for r in rows], from_end=weeks > 1)
+        lines = [r[4] for r in rows[start:end]]
+        if start:
+            lines.insert(0, f"⬆️  {start} earlier slot{'s' if start != 1 else ''} not shown "
+                            "— run `/sheets` to start from today.")
+        if end < len(rows):
+            left = len(rows) - end
+            lines.append(f"…and {left} more slot{'s' if left != 1 else ''} that didn't fit.")
+        for o, key, n, mine, _line in rows[start:end]:
+            if mine or o.get("free", 0) > 0:
+                view.add_item(JoinPracticeButton(key, weeks, o["start"], n, mine))
+        embed.description = "\n\n".join(lines + [tail])
+        embed.set_footer(text="Tap a slot to sign up · 🙅 if you can't make one "
+                              "· 🚫 to hold ice that's booked off the calendar")
+    else:
+        embed.description = f"🔴  No sheets free during the upcoming practice window.\n\n{tail}"
+        embed.set_footer(text="Only you can see this · source: calendar + Gravity Forms + leagues")
+
+    # Last, after the slot buttons (20 of those at most, so these three stay inside
+    # Discord's 25-component cap). On the empty report too: the block menu's
+    # manual-entry path is the only way to record ice reserved off the calendar,
+    # and its release menu is how a block placed in error gets undone.
+    if more:
+        view.add_item(MoreDatesButton(weeks))
     view.add_item(UnlistPracticeButton(weeks))
     view.add_item(BlockSheetsButton(weeks))
-    embed.set_footer(text="Tap a slot to sign up · 🙅 if you can't make one "
-                          "· 🚫 to hold ice that's booked off the calendar")
     return embed, view
 
 
@@ -1075,6 +1135,54 @@ class JoinPracticeButton(discord.ui.DynamicItem[discord.ui.Button],
             (f"You're signed up for **{label}** — the channel board's updated." if result == "joined"
              else f"👍  Removed you from practice on **{label}**."),
             ephemeral=True)
+
+
+class MoreDatesButton(discord.ui.DynamicItem[discord.ui.Button],
+                      template=r"sheet:more:(?P<weeks>\d+)"):
+    """Reaches the same report one week further ahead, in place. Carries the window it
+    was drawn with, so a double-tap asks for the same week twice rather than two."""
+
+    def __init__(self, weeks: int):
+        self.weeks = int(weeks)
+        super().__init__(discord.ui.Button(
+            label="More dates…", emoji="📅",
+            style=discord.ButtonStyle.primary,
+            custom_id=f"sheet:more:{int(weeks)}",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["weeks"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        # A week nobody has looked at yet takes a few seconds to fetch, so show the
+        # press registered — and keep the old buttons to put back if it fails.
+        before = None
+        try:
+            before = discord.ui.View.from_message(interaction.message)
+            before.stop()   # its buttons are routed by custom_id, not by this view
+            busy = discord.ui.View.from_message(interaction.message)
+            for child in busy.children:
+                child.disabled = True
+            await interaction.response.edit_message(view=busy)
+        except (discord.HTTPException, AttributeError):
+            try:
+                await interaction.response.defer()
+            except discord.HTTPException:
+                pass
+        try:
+            embed, view = await build_sheets_payload(
+                min(self.weeks + 1, MAX_REPORT_WEEKS), interaction.user)
+        except SheetsError as e:
+            if before is not None:
+                try:
+                    await interaction.edit_original_response(view=before)
+                except discord.HTTPException:
+                    pass
+            await interaction.followup.send(str(e), ephemeral=True)
+            return
+        # content=None clears any status line a previous action left above the report.
+        await interaction.edit_original_response(content=None, embed=embed, view=view)
 
 
 # ── Taking a practice back ────────────────────────────────────────────────────
@@ -1818,7 +1926,9 @@ class BlockSheetsButton(discord.ui.DynamicItem[discord.ui.Button],
         # New ephemeral message rather than editing the report in place — the report
         # is the thing they're reading while they decide what to block.
         await interaction.response.defer(thinking=True, ephemeral=True)
-        opps = await current_opportunities_safe(self.weeks)
+        # The picker holds 24 slots. Keep the latest, matching which end of a long
+        # list the report itself shows.
+        opps = unique_slots(await current_opportunities_safe(self.weeks))[-24:]
         async with _block_lock:
             blocks = _releasable_blocks()
         flow = BlockFlowView(self.weeks, opps, blocks)
@@ -1831,7 +1941,7 @@ class BlockSheetsButton(discord.ui.DynamicItem[discord.ui.Button],
 # to the channel; `show:True` posts the practice sign-up board to the channel.
 @bot.tree.command(name="sheets", description="Free ice + sign-up (private) · stats:True records · show:True post board")
 @app_commands.describe(
-    weeks="How many weeks ahead to show (1–4, default 1)",
+    weeks="How many weeks ahead to start with (1–4, default 1) — More dates adds another",
     stats="Post the practice-streak records (current + all-time) to the channel",
     show="Post the practice sign-up board in this channel for everyone")
 async def sheets_cmd(interaction: discord.Interaction, weeks: int = 1,
@@ -1851,6 +1961,7 @@ async def sheets_cmd(interaction: discord.Interaction, weeks: int = 1,
     weeks = max(1, min(weeks, 4))
     await interaction.response.defer(ephemeral=True)
     try:
+        weeks = await opening_weeks(weeks, interaction.user)
         embed, view = await build_sheets_payload(weeks, interaction.user)
     except SheetsError as e:
         await interaction.followup.send(str(e), ephemeral=True)

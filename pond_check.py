@@ -33,6 +33,7 @@ import os
 from datetime import datetime, timedelta
 
 import pond_ice
+import club_time
 
 WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday",
                  "Friday", "Saturday", "Sunday")
@@ -47,7 +48,7 @@ WEEKS_AHEAD = int(os.environ.get("POND_CHECK_WEEKS_AHEAD", "4"))
 
 def now_local() -> datetime:
     """Wall-clock time at the rink, matching what the feeds are parsed into."""
-    return datetime.now(pond_ice.LOCAL_TZ).replace(tzinfo=None)
+    return club_time.now()
 
 
 # ── pure: findings ──────────────────────────────────────────────────────────

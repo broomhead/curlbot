@@ -32,21 +32,19 @@ import os
 import json
 import time
 import logging
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from typing import Any
 
 import aiohttp
 from bs4 import BeautifulSoup
+
+import club_time
 
 log = logging.getLogger(__name__)
 
 BASE_URL = os.environ.get("SITE_BASE_URL", "https://example.com")
 LEAGUES_ENDPOINT = f"{BASE_URL}/wp-json/wp/v2/leagues"
 TIMEOUT = aiohttp.ClientTimeout(total=20)
-
-# Club timezone (America/Chicago). CDT = UTC-5 in summer; good enough for a
-# date-only "is this draw in the future" comparison. Matches bot.py.
-TIMEZONE_OFFSET = -5
 
 # wp `league_category` slug -> day of week (fallback when no draws are listed).
 DAY_BY_CATEGORY = {
@@ -126,7 +124,7 @@ _BYE_TAIL_RE = re.compile(r"\s*[-\u2013\u2014]?\s*on\s+bye\s*$", re.IGNORECASE)
 
 
 def _now_club() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=TIMEZONE_OFFSET)
+    return club_time.now()
 
 
 def _category_slug(league_post: dict) -> str | None:

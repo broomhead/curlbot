@@ -34,6 +34,8 @@ import os
 from datetime import datetime, date, timedelta
 from typing import Optional
 
+import club_time
+
 DEFAULT_GRACE_HOURS = 3
 
 
@@ -138,7 +140,7 @@ def toggle(
     if any(u["user_id"] == user_id for u in s["users"]):
         s["users"] = [u for u in s["users"] if u["user_id"] != user_id]
         return "left"
-    s["users"].append({"user_id": user_id, "name": name, "ts": _now_iso(now or datetime.now())})
+    s["users"].append({"user_id": user_id, "name": name, "ts": _now_iso(now or club_time.now())})
     return "joined"
 
 

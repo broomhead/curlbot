@@ -21,9 +21,11 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import club_time
+
 log = logging.getLogger(__name__)
 
-LOCAL_TZ = ZoneInfo("America/Chicago")
+LOCAL_TZ = club_time.TZ
 _UTC = ZoneInfo("UTC")
 # Python's date.weekday(): Mon=0 … Sun=6 — index into iCal two-letter codes.
 _WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
@@ -75,7 +77,7 @@ def _to_local_naive(value: str, params: dict):
     if is_utc:
         return dt.replace(tzinfo=_UTC).astimezone(LOCAL_TZ).replace(tzinfo=None)
     tzid = params.get("TZID")
-    if tzid and tzid != "America/Chicago":
+    if tzid and tzid != LOCAL_TZ.key:
         try:
             return dt.replace(tzinfo=ZoneInfo(tzid)).astimezone(LOCAL_TZ).replace(tzinfo=None)
         except Exception:  # noqa: BLE001 — unknown TZID, fall back to wall time

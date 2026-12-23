@@ -81,13 +81,14 @@ import logging
 # the click debounce. Import datetime's time CLASS under another name — plain
 # `from datetime import time` shadows the module and turns time.monotonic() into
 # an AttributeError at the first button click.
-from datetime import datetime, date, timedelta, timezone
+from datetime import datetime, date, timedelta
 from datetime import time as clock_time
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+import club_time
 import sub_store as store
 from league_client import get_cached_leagues, draw_to_datetime
 
@@ -95,7 +96,6 @@ log = logging.getLogger(__name__)
 
 STORE_PATH      = os.environ.get("SUBS_STORE_PATH", "subs_store.json")
 CLUB_NAME       = os.environ.get("CLUB_NAME", "Curling Club")
-TIMEZONE_OFFSET = int(os.environ.get("TIMEZONE_OFFSET", "-5"))  # America/Chicago default
 GRACE_HOURS     = int(os.environ.get("SUBS_GRACE_HOURS", str(store.DEFAULT_GRACE_HOURS)))
 # A request with no game date has nothing to expire against — it ages out this
 # many days after it was posted instead.
@@ -171,7 +171,7 @@ CID_SET_TEAM_PREFIX  = "sub:setteam:"
 
 def club_now() -> datetime:
     """Current club-local time as a naive datetime (matches stored game_ts)."""
-    return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=TIMEZONE_OFFSET)
+    return club_time.now()
 
 
 def is_locked(req: dict, *, now: datetime | None = None) -> bool:
@@ -307,7 +307,7 @@ def title_start_date(title: str, *, today: date | None = None) -> date | None:
         return None
     day = int(m.group(2))
     ym = _TITLE_YEAR_RE.search(raw)
-    today = today or date.today()
+    today = today or club_time.today()
     years = [int(ym.group(1))] if ym else [today.year - 1, today.year, today.year + 1]
     best = None
     for y in years:

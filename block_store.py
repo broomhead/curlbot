@@ -46,6 +46,8 @@ from typing import Optional
 from ice import TOTAL_SHEETS
 from practice_ice import BLOCK_TYPE
 
+import club_time
+
 # A block lingers this long past its end time before it's swept, mirroring the
 # grace /sheets gives a just-finished session (a block on ice that ran late
 # shouldn't vanish while people are still looking at the row).
@@ -145,7 +147,7 @@ def add(
         "reason": (reason or "").strip()[:120],
         "user_id": int(user_id),
         "name": name or "",
-        "ts": _iso(now or datetime.now()),
+        "ts": _iso(now or club_time.now()),
     }
     state["blocks"][block["id"]] = block
     return block

@@ -60,6 +60,8 @@ from datetime import date
 
 from instructor_sheet import Event, edit_url
 
+import club_time
+
 # The embed title of every board we post. Used to recognise our own previous
 # board in the channel, so keep it stable; changing it orphans the board that is
 # already there (it will be left behind rather than replaced).
@@ -228,7 +230,7 @@ def _table(events: list[Event], widths: list[int], *, header: bool) -> str:
 
 def color(events: list[Event], today: date | None = None) -> int:
     """Embed bar colour: the worst state of any event on the board."""
-    today = today or date.today()
+    today = today or club_time.today()
     states = {state(e, today) for e in events}
     if RED in states:
         return COLOR_SHORT
@@ -240,7 +242,7 @@ def color(events: list[Event], today: date | None = None) -> int:
 def render(all_events: list[Event], today: date | None = None) -> str:
     """The whole board, as an embed description. Deterministic for a given sheet
     and date: no timestamps, because this text is what we diff against."""
-    today = today or date.today()
+    today = today or club_time.today()
     # Trim from the far end until it fits: the near events are the ones anybody
     # can still act on.
     shown = len(all_events)
@@ -306,7 +308,7 @@ def _default_footer() -> str:
 def summary_line(events: list[Event], today: date | None = None) -> str:
     """One line for logs and for the slash command's private reply. Ends on
     the urgent count, the same thing the board's headline leads with."""
-    today = today or date.today()
+    today = today or club_time.today()
     short = [e for e in events if e.short_by > 0]
     if not short:
         return f"{len(events)} upcoming events, all fully staffed"

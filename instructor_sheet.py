@@ -34,6 +34,8 @@ import aiohttp
 
 from ice import sheets_for_people
 
+import club_time
+
 log = logging.getLogger(__name__)
 
 SHEET_ID = os.environ.get("SHEET_ID", "")
@@ -237,7 +239,7 @@ def parse_events(csv_text: str, *, today: date | None = None,
     in the middle (they are NOT the end of the data), ragged row lengths, and
     columns being reordered or renamed slightly.
     """
-    today = today or date.today()
+    today = today or club_time.today()
     rows = list(csv.reader(io.StringIO(csv_text)))
     if not rows:
         return []
