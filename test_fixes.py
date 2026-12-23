@@ -402,7 +402,7 @@ check("ou/fall leagues sort by night",
        "Tuesday League", "Friday TGIF"])
 # Day of week is derivable from the start date even with no `day` field at all.
 check("ou/weekday from the title alone",
-      subs.league_weekday_index({"title": "Mystery League – Begins September 6", "draws": []}),
+      subs.league_weekday_index({"title": "Mystery League – Fall 2026 – Begins September 6", "draws": []}),
       0)
 
 
